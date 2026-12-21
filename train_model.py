@@ -1,69 +1,54 @@
+"""Run offline. Production only needs the coefficient and aggregate JSON files."""
+import json
+import numpy as np
 import pandas as pd
-import joblib
-from sklearn.model_selection import train_test_split, GridSearchCV
-from sklearn.metrics import accuracy_score, classification_report
-from xgboost import XGBClassifier
-from imblearn.over_sampling import SMOTE
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import roc_auc_score, average_precision_score, brier_score_loss, confusion_matrix
+from sklearn.preprocessing import StandardScaler
+from scoring import BANDS, OPTIONS, ROOT, features, score
 
-# Load dataset
-df = pd.read_csv(r"C:\Users\Ayush Awasthi\Desktop\Churn_predication\tel_churn.csv")
 
-# Features and target
-X = df.drop(columns=['Churn'])
-y = df['Churn']
+def save(name, obj):
+    (ROOT / name).write_text(json.dumps(obj, allow_nan=False, separators=(",", ":")) + "\n", encoding="utf-8")
 
-# Train-test split
-X_train, X_test, y_train, y_test = train_test_split(
-    X, y, test_size=0.2, random_state=42, stratify=y
-)
 
-# Handle class imbalance with SMOTE
-sm = SMOTE(random_state=42)
-X_train_res, y_train_res = sm.fit_resample(X_train, y_train)
+def main():
+    data = pd.read_csv(ROOT / "tel_churn.csv")
+    groups = {**OPTIONS, "tenure_group": BANDS}
+    decoded = {}
+    for key, values in groups.items():
+        flags = data[[f"{key}_{v}" for v in values]]
+        if not (flags.isin([0, 1]).all().all() and flags.sum(axis=1).eq(1).all()):
+            raise ValueError(f"Invalid one-hot encoding for {key}")
+        decoded[key] = flags.idxmax(axis=1).str.slice(len(key)+1)
+    frame = pd.DataFrame(decoded)
+    frame["tenure"] = frame.tenure_group.str.split().str[0].astype(int)
+    frame[["MonthlyCharges", "TotalCharges", "Churn"]] = data[["MonthlyCharges", "TotalCharges", "Churn"]]
+    records = frame.to_dict("records")
+    # Whitelist only the same service and billing variables available to the API.
+    x = pd.DataFrame([features(row) for row in records]).fillna(0).sort_index(axis=1)
+    y = data.Churn
+    train, test = train_test_split(data.index, test_size=.2, random_state=42, stratify=y)
+    scaler = StandardScaler().fit(x.loc[train])
+    clf = LogisticRegression(C=.1, max_iter=1500).fit(scaler.transform(x.loc[train]), y.loc[train])
+    p = clf.predict_proba(scaler.transform(x.loc[test]))[:, 1]
+    truth = y.loc[test]
+    model = dict(version="LR-1.0", intercept=clf.intercept_[0],
+                 terms=dict(zip(x.columns, zip(scaler.mean_, clf.coef_[0] / scaler.scale_))))
+    np.testing.assert_allclose(p, [score(records[i], model)[0] for i in test], atol=1e-10)
+    metrics = dict(train=len(train), test=len(test), auc=roc_auc_score(truth, p),
+                   ap=average_precision_score(truth, p), brier=brier_score_loss(truth, p),
+                   base=float(truth.mean()), thresholds={})
+    for t in range(1, 100):
+        metrics["thresholds"][t] = confusion_matrix(truth, p >= t/100, labels=[0, 1]).ravel().tolist()
+    g = frame.groupby(["Contract", "InternetService", "tenure_group", "PaymentMethod"])
+    summary = g.agg(n=("Churn", "size"), lost=("Churn", "sum"), charges=("MonthlyCharges", "sum")).reset_index()
+    save("model.json", model)
+    save("analytics.json", dict(metrics=metrics, segments=summary.round(2).to_dict("records")))
+    print(len(frame), "records. ROC AUC", metrics["auc"], "AP", metrics["ap"], "Brier", metrics["brier"],
+          "TN FP FN TP", metrics["thresholds"][50])
 
-# Hyperparameter grid for XGBoost
-param_grid = {
-    'n_estimators': [200, 400],
-    'max_depth': [3, 5, 7],
-    'learning_rate': [0.05, 0.1, 0.2],
-    'subsample': [0.7, 1.0],
-    'colsample_bytree': [0.7, 1.0]
-}
 
-# Initialize XGBClassifier
-xgb_model = XGBClassifier(
-    objective='binary:logistic',
-    eval_metric='logloss',
-    use_label_encoder=False,
-    random_state=42
-)
-
-# Grid search with 3-fold cross-validation
-grid = GridSearchCV(
-    estimator=xgb_model,
-    param_grid=param_grid,
-    cv=3,
-    scoring='accuracy',
-    n_jobs=-1,
-    verbose=1
-)
-
-# Train model
-grid.fit(X_train_res, y_train_res)
-
-# Best model
-best_model = grid.best_estimator_
-print("✅ Best Hyperparameters:", grid.best_params_)
-
-# Evaluate on test set
-y_pred = best_model.predict(X_test)
-print("✅ Test Accuracy:", accuracy_score(y_test, y_pred))
-print("\nClassification Report:\n", classification_report(y_test, y_pred))
-
-# Save model and features
-joblib.dump({
-    'model': best_model,
-    'features': X_train.columns.tolist()
-}, "model.sav")
-
-print("✅ Model trained and saved as model.sav")
+if __name__ == "__main__":
+    main()
