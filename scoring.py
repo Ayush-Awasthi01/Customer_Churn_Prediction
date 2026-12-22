@@ -2,6 +2,7 @@
 import json
 import math
 from pathlib import Path
+from validation import InvalidInput, fields
 
 ROOT = Path(__file__).resolve().parent
 BANDS = [f"{m} - {m+11}" for m in range(1, 73, 12)]
@@ -23,19 +24,22 @@ EXAMPLE = dict(zip(FIELDS, [8, 84.5, 672, "Month-to-month", "Electronic check", 
 
 
 def validate(row):
-    if not isinstance(row, dict):
-        raise ValueError("Expected a customer record.")
+    fields(row, FIELDS)
     result = {}
     for key, (lo, hi) in NUMBERS.items():
+        if type(row[key]) not in (float, int, str) or len(str(row[key])) > 64:
+            raise InvalidInput(f"Enter a number for {key}.")
         try:
-            value = float(str(row.get(key, "")).strip())
+            value = float(str(row[key]).strip())
         except ValueError:
-            raise ValueError(f"Enter a number for {key}.") from None
+            raise InvalidInput(f"Enter a number for {key}.") from None
         if not lo <= value <= hi or (key == "tenure" and not value.is_integer()):
-            raise ValueError(f"Check {key} ({lo} to {hi}, whole months for tenure).")
+            raise InvalidInput(f"Check {key} ({lo} to {hi}, whole months for tenure).")
         result[key] = value
     for key, choices in OPTIONS.items():
-        value = str(row.get(key, "")).strip().casefold()
+        if not isinstance(row[key], str) or len(row[key]) > 64:
+            raise InvalidInput(f"Choose a listed option for {key}.")
+        value = row[key].strip().casefold()
         valid = choices
         if key in ADDONS:
             valid = choices[2:] if result["InternetService"] == "No" else YES_NO
@@ -43,7 +47,7 @@ def validate(row):
             valid = choices[2:] if result["PhoneService"] == "No" else YES_NO
         match = next((v for v in valid if v.casefold() == value), None)
         if not match:
-            raise ValueError(f"{key} must be one of {', '.join(valid)}.")
+            raise InvalidInput(f"{key} must be one of {', '.join(valid)}.")
         result[key] = match
     return result
 

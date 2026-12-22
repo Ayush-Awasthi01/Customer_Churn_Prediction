@@ -46,4 +46,9 @@ class Queries:
 @contextmanager
 def transaction():
     with closing(connect()) as db, db, closing(db.cursor()) as cursor:
-        yield Queries(cursor, bool(current_app.config["DATABASE_URL"]))
+        dbq = Queries(cursor, bool(current_app.config["DATABASE_URL"]))
+        if dbq.postgres:
+            dbq.run("SET LOCAL statement_timeout = '5s'")
+            dbq.run("SET LOCAL lock_timeout = '2s'")
+            dbq.run("SET LOCAL idle_in_transaction_session_timeout = '12s'")
+        yield dbq

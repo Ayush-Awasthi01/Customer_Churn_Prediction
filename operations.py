@@ -1,5 +1,6 @@
 """Bounded request counters, liveness, readiness and privacy-conscious telemetry."""
 import json
+import ipaddress
 import secrets
 import time
 from collections import OrderedDict
@@ -8,6 +9,8 @@ from threading import Lock
 from flask import Blueprint, current_app, g, jsonify, request
 
 from storage import transaction
+from limits import rejected
+from validation import AUTH_BYTES
 
 ops = Blueprint("ops", __name__)
 RATE = OrderedDict()
@@ -25,10 +28,34 @@ def too_many(key, maximum, period):
     return count > maximum
 
 
+# Anonymous access is explicit. Private handlers must use the session decorator.
+PUBLIC_ENDPOINTS = frozenset({
+    "home", "static", "overview", "example", "score_api", "ops.health", "ops.ready",
+    "accounts.authenticate", "accounts.session_info",
+})
+
+
+def source_address():
+    # Only Render's ingress is trusted to append the nearest hop. Never trust arbitrary
+    # forwarded chains on a directly exposed local server. IP is a budget, not identity.
+    peer = request.remote_addr or "unknown"
+    if current_app.config["HOSTED"] and request.access_route:
+        try:
+            return ipaddress.ip_address(request.access_route[-1].strip()).compressed
+        except ValueError:
+            pass
+    return peer
+
+
 @ops.before_app_request
 def guard():
     g.started = time.monotonic()
     g.trace = secrets.token_hex(10)
+    handler = current_app.view_functions.get(request.endpoint)
+    if handler is None:
+        return  # Flask handles unknown routes and unsupported methods.
+    if request.endpoint not in PUBLIC_ENDPOINTS and not getattr(handler, "requires_session", False):
+        return jsonify(error="Access denied."), 403
     if not request.path.startswith("/api/") and request.path != "/readyz":
         return
     if request.method in {"POST", "DELETE"}:
@@ -40,16 +67,16 @@ def guard():
             return jsonify(error="Open the app directly and try again."), 403
         if not request.is_json:
             return jsonify(error="Expected JSON."), 415
-        if request.path.startswith("/api/auth/") and (request.content_length or 0) > 4096:
+        if request.path.startswith("/api/auth/") and (request.content_length or 0) > AUTH_BYTES:
             return jsonify(error="Request too large."), 413
 
-    ip = request.remote_addr or "local"
-    if current_app.config["HOSTED"] and request.access_route:
-        ip = request.access_route[-1]
+    ip = source_address()
     category, maximum, period = "api", 180, 60
     if request.endpoint == "accounts.authenticate":
         if request.path.endswith("signup"):
             category, maximum, period = "signup", 5, 900
+        elif request.path.endswith("/recover"):
+            category, maximum, period = "recovery", 8, 900
         else:
             category, maximum, period = "credentials", 15, 60
     elif request.endpoint in {"accounts.manage", "accounts.logout"}:
@@ -59,17 +86,16 @@ def guard():
     elif request.endpoint == "score_api":
         category, maximum = "scores", 40
     if too_many((ip, category), maximum, period):
-        g.event = "rate_limited"
-        response = jsonify(error="Request limit reached. Wait and try again.")
-        response.headers["Retry-After"] = str(period)
-        return response, 429
+        return rejected(period)
+    if category in {"signup", "recovery", "credentials", "changes", "reports"}:
+        g.request_budget = (category, ip, maximum, period)
 
 
 @ops.after_app_request
 def observe(response):
     response.headers.update({
         "Cache-Control": "private, no-store",
-        "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'",
+        "Content-Security-Policy": "default-src 'self'; style-src 'self'; style-src-attr 'none'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'",
         "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
         "Cross-Origin-Opener-Policy": "same-origin",
         "Cross-Origin-Resource-Policy": "same-origin",
@@ -100,7 +126,7 @@ def ready():
     if current_app.testing or time.monotonic() - READY["checked"] > (60 if READY["ok"] else 10):
         try:
             with transaction() as db:
-                for table in ("cw_users", "cw_sessions", "cw_reports", "cw_audit"):
+                for table in ("cw_users", "cw_sessions", "cw_reports", "cw_audit", "cw_request_windows"):
                     db.run(f"SELECT 1 FROM {table} LIMIT 0")
             ok = True
         except Exception:

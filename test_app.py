@@ -4,6 +4,7 @@ from unittest.mock import patch
 from pathlib import Path
 from app import app, EXAMPLE, MODEL
 from operations import RATE
+from scoring import features
 from storage import transaction
 
 PASSPHRASE = "Example credentials for tests only 42"
@@ -13,7 +14,6 @@ def register(client, name):
     assert response.status_code == 201, response.text
     client.environ_base["HTTP_X_CSRF_TOKEN"] = response.json["csrf"]
     return response.json
-from scoring import features
 
 
 class TestApp(unittest.TestCase):
@@ -102,7 +102,8 @@ class TestApp(unittest.TestCase):
     def test_private_reports(self):
         first = register(self.client, "owner")
         payload = {"customer": EXAMPLE, "user_id": "ignored"}
-        report = self.client.post("/api/reports", json=payload).json["reports"][0]
+        self.assertEqual(self.client.post("/api/reports", json=payload).status_code, 400)
+        report = self.client.post("/api/reports", json={"customer": EXAMPLE}).json["reports"][0]
         other = self.browser()
         register(other, "guest")
         self.assertEqual(other.get("/api/reports").json["reports"], [])

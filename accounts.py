@@ -1,5 +1,4 @@
 """Account lifecycle, opaque server sessions and account-scoped report operations."""
-import csv
 import hashlib
 import re
 import secrets
@@ -14,6 +13,8 @@ from flask import Blueprint, current_app, g, jsonify, request
 from werkzeug.exceptions import HTTPException
 
 from storage import transaction
+from limits import consume, rejected, shared_limit
+from validation import InvalidInput, auth_fields, read_json
 
 accounts = Blueprint("accounts", __name__)
 HASHER = PasswordHasher(time_cost=3, memory_cost=32768, parallelism=1)
@@ -77,17 +78,10 @@ def password_matches(stored, password):
         return False
 
 
-def body():
-    obj = request.get_json()
-    if not isinstance(obj, dict):
-        raise ValueError("Expected a JSON object.")
-    return obj
-
-
 def field(data, key):
     value = data.get(key)
     if not isinstance(value, str) or len(value) > 256 or not value.isprintable():
-        raise ValueError("Check the submitted fields.")
+        raise InvalidInput("Check the submitted fields.")
     return unicodedata.normalize("NFC", value)
 
 
@@ -95,11 +89,15 @@ def database_route(func):
     @wraps(func)
     def wrapped(*args, **kwargs):
         try:
+            if g.get("request_budget") and request.endpoint != "accounts.logout":
+                limited = shared_limit()
+                if limited is not None:
+                    return limited
             with transaction() as db:
                 return func(db, *args, **kwargs)
         except HTTPException:
             raise
-        except (ValueError, csv.Error) as exc:
+        except InvalidInput as exc:
             return error(str(exc))
         except Exception as exc:
             # Avoid request bodies, driver details, credentials or bound parameters in logs.
@@ -138,6 +136,7 @@ def private(func):
             g.csrf, g.expires = csrf, min(expires, last_used+IDLE)
             return func(db, *args, **kwargs)
         return authorized()
+    protected.requires_session = True
     return protected
 
 
@@ -176,10 +175,11 @@ def throttled(failures, first):
 @accounts.post("/api/auth/recover")
 @database_route
 def authenticate(db):
-    data = body()
+    operation = request.path.rsplit("/", 1)[1]
+    data = (auth_fields("username", "password", "code") if operation == "recover"
+            else auth_fields("username", "password"))
     name = field(data, "username").strip().lower()
     password = field(data, "password")
-    operation = request.path.rsplit("/", 1)[1]
     if not re.fullmatch(r"[a-z0-9][a-z0-9_]{2,31}", name):
         return error("Use 3–32 letters, numbers or underscores. Start with a letter or number.")
     if operation != "login" and not valid_password(password):
@@ -193,15 +193,19 @@ def authenticate(db):
             return error("Choose another username.", 409)
         return issue_session(db, uid, name, "account_created", recovery), 201
 
+    if operation == "recover":
+        code = field(data, "code").strip()
+        # Independent of sign-in failures and IP. No account lookup affects this limit.
+        if not consume(db, "recover:"+name, MAX_FAILURES, FAIL_WINDOW):
+            return rejected(FAIL_WINDOW)
     user = db.one("""SELECT id,password_hash,recovery_hash,failures,first_failure
                      FROM cw_users WHERE username=?""", (name,), lock=True)
     if operation == "recover":
-        code = field(data, "code").strip()
         good = secrets.compare_digest(digest(code), user[2] if user else "0"*64)
         if not user or not good:
             g.event = "recovery_failed"
-            if user and not throttled(user[3], user[4]):
-                failed(db, user[0], user[3], user[4], g.event)
+            if user:
+                audited(db, user[0], g.event)
             return error("Username or recovery code is incorrect.", 401)
         return replace_credentials(db, user[0], name, password, "account_recovered")
 
@@ -238,6 +242,7 @@ def session_info():
 @accounts.post("/api/auth/revoke")
 @private
 def logout(db):
+    auth_fields()
     if request.path.endswith("/revoke"):
         db.run("DELETE FROM cw_sessions WHERE user_id=? AND token_hash<>?", (g.user_id, g.token))
         audited(db, g.user_id, "other_sessions_ended")
@@ -251,7 +256,7 @@ def logout(db):
 @accounts.post("/api/auth/delete")
 @private
 def manage(db):
-    data = body()
+    data = auth_fields("current", "confirm" if request.path.endswith("/delete") else "password")
     stored, failures, first = db.one("SELECT password_hash,failures,first_failure FROM cw_users WHERE id=?",
                                      (g.user_id,), lock=True)
     if throttled(failures, first):
@@ -285,17 +290,22 @@ def account(db):
 @accounts.route("/api/reports", methods=["GET", "POST"])
 @private
 def reports(db):
+    if request.method == "POST" and request.args:
+        return error("Saving a summary does not accept query parameters.")
+    if set(request.args)-{"offset"} or len(request.args.getlist("offset")) > 1:
+        return error("Invalid report page.")
+    page = request.args.get("offset", "0")
+    if not re.fullmatch(r"[0-9]{1,7}", page) or int(page) > 1000000:
+        return error("Invalid report page.")
+    offset = int(page)
     uid = g.user_id
     if request.method == "POST":
-        summary = current_app.config["CALCULATE"](body())["summary"]
+        summary = current_app.config["CALCULATE"](read_json())["summary"]
         values = [summary[k] for k in COLUMNS.split(",")[3:]]
         db.run(f"INSERT INTO cw_reports(user_id,{COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?)",
                (uid, secrets.token_hex(16), datetime.now(timezone.utc).isoformat(timespec="microseconds"),
                 current_app.config["MODEL_VERSION"], *values))
         audited(db, uid, "report_saved")
-    offset = request.args.get("offset", 0, type=int)
-    if offset < 0 or offset > 1000000:
-        return error("Invalid report page.")
     rows = db.run(f"""SELECT {COLUMNS} FROM cw_reports WHERE user_id=?
                       ORDER BY created_at DESC,id DESC LIMIT 51 OFFSET ?""", (uid, offset)).fetchall()
     return jsonify(reports=[dict(zip(COLUMNS.split(","), row)) for row in rows[:50]], more=len(rows)>50)
@@ -304,6 +314,9 @@ def reports(db):
 @accounts.delete("/api/reports/<report_id>")
 @private
 def delete_report(db, report_id):
+    auth_fields()
+    if not re.fullmatch(r"[0-9a-f]{32}", report_id):
+        return error("Report unavailable.", 404)
     result = db.run("DELETE FROM cw_reports WHERE user_id=? AND id=?", (g.user_id, report_id))
     if not result.rowcount:
         return error("Report unavailable.", 404)

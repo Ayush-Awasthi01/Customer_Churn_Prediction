@@ -5,7 +5,8 @@ import json
 import os
 from accounts import accounts
 from operations import ops
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, jsonify, render_template, g, request
+from validation import CSV_BYTES, InvalidInput, fields, read_json
 from werkzeug.exceptions import HTTPException
 from scoring import ROOT, FIELDS, OPTIONS, NUMBERS, EXAMPLE, BANDS, load_model, validate, score
 
@@ -21,7 +22,20 @@ if os.getenv("RENDER_EXTERNAL_HOSTNAME"):
 
 @app.errorhandler(HTTPException)
 def http_error(error):
-    return jsonify(error=error.description), error.code
+    return jsonify(error=error.name), error.code
+
+
+@app.errorhandler(InvalidInput)
+def input_error(error):
+    return jsonify(error=str(error)), 400
+
+
+@app.errorhandler(Exception)
+def unexpected(error):
+    # Do not put exception text, database driver details or request data into responses or logs.
+    g.event = "internal_error"
+    app.logger.error("Internal error (%s), reference %s", type(error).__name__, g.get("trace", "-"))
+    return jsonify(error="The request could not be completed."), 500
 
 
 @app.get("/")
@@ -47,34 +61,46 @@ def example():
 
 def parse_batch(data):
     if not isinstance(data, str):
-        raise ValueError("Choose a UTF-8 CSV file.")
-    reader = csv.DictReader(io.StringIO(data.lstrip("\ufeff")), strict=True)
+        raise InvalidInput("Choose a UTF-8 CSV file.")
+    try:
+        size = len(data.encode("utf-8"))
+    except UnicodeError:
+        raise InvalidInput("Choose a UTF-8 CSV file.") from None
+    if size > CSV_BYTES:
+        raise InvalidInput("Split the file into CSVs of 1.5 MB or less.")
+    if any(c in data for c in ("\x00", "\ufffd", "\x1a")):
+        raise InvalidInput("Choose a text CSV with valid UTF-8 encoding.")
+    reader = csv.DictReader(io.StringIO(data.removeprefix("\ufeff"), newline=""), strict=True)
     names = reader.fieldnames or []
-    if len(names) != len(set(names)) or len(names) > 60 or not set(FIELDS).issubset(names):
-        raise ValueError("Check the headers against the sample CSV. All fields are required.")
+    if len(names) != len(FIELDS) or set(names) != set(FIELDS):
+        raise InvalidInput("Check the headers against the sample CSV. Use exactly the listed fields.")
     rows = []
     for i, row in enumerate(reader, 2):
         if i > 2001:
-            raise ValueError("Split the upload into files of up to 2,000 customers.")
+            raise InvalidInput("Split the upload into files of up to 2,000 customers.")
         if None in row or None in row.values():
-            raise ValueError(f"Row {i} has the wrong column count.")
+            raise InvalidInput(f"Row {i} has the wrong column count.")
         try:
             rows.append(validate(row))
-        except ValueError as exc:
-            raise ValueError(f"Row {i} • {exc}") from None
+        except InvalidInput as exc:
+            raise InvalidInput(f"Row {i} • {exc}") from None
     if not rows:
-        raise ValueError("Add at least one customer.")
+        raise InvalidInput("Add at least one customer.")
     return rows
 
 
 def calculate(body):
     if not isinstance(body, dict):
-        raise ValueError("Expected a JSON object.")
+        raise InvalidInput("Expected a JSON object.")
+    fields(body, ("csv",) if "csv" in body else ("customer",), ("threshold",))
     threshold = body.get("threshold", 50)
     if type(threshold) is not int or not 1 <= threshold <= 99:
-        raise ValueError("Threshold must be a whole percent from 1 to 99.")
+        raise InvalidInput("Threshold must be a whole percent from 1 to 99.")
     batch = "csv" in body
-    rows = parse_batch(body["csv"]) if batch else [validate(body.get("customer"))]
+    try:
+        rows = parse_batch(body["csv"]) if batch else [validate(body["customer"])]
+    except csv.Error:
+        raise InvalidInput("Check CSV quoting, field lengths and line endings.") from None
     results = []
     for i, row in enumerate(rows):
         p, effects = score(row, MODEL)
@@ -99,10 +125,7 @@ def calculate(body):
 
 @app.post("/api/score")
 def score_api():
-    try:
-        return jsonify(calculate(request.get_json()))
-    except (ValueError, csv.Error) as exc:
-        return jsonify(error=str(exc)), 400
+    return jsonify(calculate(read_json()))
 
 
 app.config["CALCULATE"] = calculate

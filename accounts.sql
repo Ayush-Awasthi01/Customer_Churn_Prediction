@@ -36,3 +36,10 @@ CREATE TABLE IF NOT EXISTS cw_audit (
     occurred BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS cw_audit_user ON cw_audit(user_id, occurred DESC);
+
+CREATE TABLE IF NOT EXISTS cw_request_windows (
+    scope_hash TEXT PRIMARY KEY,
+    expires BIGINT NOT NULL,
+    hits INTEGER NOT NULL CHECK (hits > 0)
+);
+CREATE INDEX IF NOT EXISTS cw_request_expiry ON cw_request_windows (expires);

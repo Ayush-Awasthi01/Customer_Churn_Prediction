@@ -683,3 +683,9 @@ dialog p {
 .control select {
   width: auto;
 }
+
+.ring { background: conic-gradient(#385df4 0 var(--retained, 0%), #ff8069 0); }
+.key .retained { background: #385df4; }
+.key .churned { background: #ff8069; }
+.key .higher { color:#bc3348; }
+.key .lower { color:#057761; }

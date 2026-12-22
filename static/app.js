@@ -38,14 +38,22 @@ let data,
   threshold = 50,
   generation = 0;
 const title = (h, p, actions = '') =>
-  `<div class="line"><div><h1>${h}</h1><p>${p}</p></div><div class="actions">${actions}</div></div>`;
+  `<div class="line"><div><h1>${escapeText(h)}</h1><p>${escapeText(p)}</p></div><div class="actions">${actions}</div></div>`;
 const stat = (name, value, note, ic = 'model', color = '') =>
   `<section class="stat"><div>${name}<span class="icon ${color}">${icon(ic)}</span></div><b>${value}</b><small>${note}</small></section>`;
 const download = `<button id="export">${icon('download')}Export CSV</button>`;
+// Text goes through one encoding boundary. Build controls separately using DOM APIs.
+const escapeText = (value) =>
+  String(value)
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
 const table = (heads, rows) =>
-  `<div class="scroll"><table><thead><tr>${heads.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((v) => `<td>${v}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+  `<div class="scroll"><table><thead><tr>${heads.map((h) => `<th>${escapeText(h)}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((v) => `<td>${escapeText(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
 const options = (list, v) =>
-  list.map((item) => `<option ${item === v ? 'selected' : ''}>${item}</option>`).join('');
+  list.map((item) => `<option ${item === v ? 'selected' : ''}>${escapeText(item)}</option>`).join('');
 function exportRows(name, rows) {
   const csv = rows
     .map((r) => r.map((val) => '"' + String(val).replaceAll('"', '""') + '"').join(','))
@@ -138,20 +146,23 @@ function overview() {
       ${stat('Avg. monthly bill', '$' + (charges / n).toFixed(2), 'Per customer', 'money', 'purple')}</div>
       <div class="split"><section class="panel"><h2>Churn by tenure</h2><p>Share of customers who left by months of service</p>${chart(group('tenure_group'))}</section>
       <section class="panel"><h2>Customer status</h2><p>Outcomes in this selection</p>
-      <div class="ring" style="background:conic-gradient(#385df4 0 ${(1 - rate) * 100}%,#ff8069 0)"><div><b>${num(n)}</b><small>Customers</small></div></div>
-      <div class="key"><i style="background:#385df4"></i>Retained<b>${num(n - lost)}</b>${pct(1 - rate)}</div><div class="key"><i style="background:#ff8069"></i>Churned<b>${num(lost)}</b>${pct(rate)}</div></section></div>`;
+      <div class="ring"><div><b>${num(n)}</b><small>Customers</small></div></div>
+      <div class="key"><i class="retained"></i>Retained<b>${num(n - lost)}</b>${pct(1 - rate)}</div><div class="key"><i class="churned"></i>Churned<b>${num(lost)}</b>${pct(rate)}</div></section></div>`;
+    $('.ring').style.setProperty('--retained', (1 - rate) * 100 + '%');
     const groups = group($('#dimension').value).sort((a, b) => b.rate - a.rate);
     const heads = ['Segment', 'Customers', 'Churned', 'Churn rate', 'Avg. monthly bill'];
     $('#segments').innerHTML = table(
       heads,
-      groups.map((g) => [
-        g.name,
-        num(g.n),
-        num(g.lost),
-        `<span class="bar"><span style="width:${100 * g.rate}%"></span></span>${pct(g.rate)}`,
-        '$' + (g.charges / g.n).toFixed(2),
-      ]),
+      groups.map((g) => [g.name, num(g.n), num(g.lost), pct(g.rate), '$' + (g.charges / g.n).toFixed(2)]),
     );
+    document.querySelectorAll('#segments tbody tr').forEach((row, index) => {
+      const bar = document.createElement('span');
+      bar.className = 'bar';
+      const fill = document.createElement('span');
+      fill.style.width = groups[index].rate * 100 + '%';
+      bar.append(fill);
+      row.cells[3].prepend(bar);
+    });
     $('#export').onclick = () =>
       exportRows('segments', [
         [...heads, 'Contract filter', 'Internet filter'],
@@ -324,7 +335,7 @@ function prediction(batch) {
     ) +
     `<div class="${batch ? 'grid' : 'split'}"><form class="panel">${
       batch
-        ? `<div class="line"><h2>Customer CSV</h2><a class="btn" href="/example.csv">${icon('download')}Sample CSV</a></div><p>Match the sample headers. Use UTF-8, up to 1.5 MB. Remove personal identifiers before uploading.</p><input type="file" accept=".csv" aria-label="Customer CSV" required>`
+        ? `<div class="line"><h2>Customer CSV</h2><a class="btn" href="/example.csv">${icon('download')}Sample CSV</a></div><p>Use exactly the sample columns in any order. Upload a UTF-8 CSV up to 1.5 MB. Remove personal identifiers before uploading.</p><input type="file" accept=".csv" aria-label="Customer CSV" required>`
         : `<div class="line"><h2>Account & billing</h2><button class="link" type="reset">Reset example</button></div><div class="fields">${order.slice(0, 6).map(field).join('')}</div><hr><h2>Service plan</h2><div class="fields">${order.slice(6).map(field).join('')}</div>`
     }
   <button class="primary" type="submit">${icon('predict')}${batch ? 'Analyze CSV' : 'Calculate risk'}</button></form>
@@ -358,8 +369,16 @@ function prediction(batch) {
     try {
       const file = batch && f.querySelector('input').files[0];
       if (file && file.size > 1500000) throw Error('File too large. Split into files of 1.5 MB or less.');
+      let csv;
+      if (batch) {
+        try {
+          csv = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+        } catch {
+          throw Error('Choose a CSV encoded as UTF-8.');
+        }
+      }
       const body = batch
-        ? { csv: await file.text(), threshold }
+        ? { csv, threshold }
         : { customer: Object.fromEntries(order.map((k) => [k, f.elements[k].value])), threshold };
       const { summary: s, results, drivers, scenarios } = await api('score', body);
       if (current !== revision || !out.isConnected) return;
@@ -370,8 +389,8 @@ function prediction(batch) {
       ${
         batch
           ? `<p>${cash(flagged.reduce((v, r) => v + r.charge, 0))} in monthly charges on flagged accounts.</p>`
-          : `<h3>Top model factors</h3>${drivers.map(([k, v]) => `<div class="key">${label(k)}<b style="color:${v > 0 ? '#bc3348' : '#057761'}">${v > 0 ? '↑ Higher' : '↓ Lower'}</b></div>`).join('')}<small>Relative to average inputs in training.</small><hr><h2>What if?</h2>
-      ${scenarios.map(([k, v, p]) => `<div class="key">${k === 'Contract' ? v + ' contract' : 'Add ' + label(k)}<b>${pct(p)}</b></div>`).join('')}
+          : `<h3>Top model factors</h3>${drivers.map(([k, v]) => `<div class="key">${escapeText(label(k))}<b class="${v > 0 ? 'higher' : 'lower'}">${v > 0 ? '↑ Higher' : '↓ Lower'}</b></div>`).join('')}<small>Relative to average inputs in training.</small><hr><h2>What if?</h2>
+      ${scenarios.map(([k, v, p]) => `<div class="key">${escapeText(k === 'Contract' ? v + ' contract' : 'Add ' + label(k))}<b>${pct(p)}</b></div>`).join('')}
       <p>Each scenario changes one field at the same price. These comparisons do not prove cause and effect.</p>`
       }
       <hr><div class="actions"><button class="primary" id="save">Save summary</button>${download}</div><p id="message">Only summary statistics are saved to your account.</p><div id="rank"></div>`;
@@ -461,15 +480,20 @@ async function reports() {
       r.threshold + '%',
       r.version,
     ]);
-    const visible = rows.map((r, i) => [
-      ...r,
-      remote.has(records[i].id)
-        ? `<button class="remove-report" data-report="${records[i].id}">Delete</button>`
-        : '—',
-    ]);
+    const visible = rows.map((r) => [...r, '—']);
     el.innerHTML = rows.length
       ? '<div class="line"><h2>Report history</h2>' + download + '</div>' + table([...heads, ''], visible)
       : '<h2>No reports to display</h2><p>Run a prediction and choose Save summary to keep it here.</p><a href="#predict">Predict churn →</a>';
+    el.querySelectorAll('tbody tr').forEach((row, i) => {
+      const id = records[i].id;
+      if (!remote.has(id) || !/^[0-9a-f]{32}$/.test(id)) return;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'remove-report';
+      button.dataset.report = id;
+      button.textContent = 'Delete';
+      row.lastElementChild.replaceChildren(button);
+    });
     el.querySelectorAll('[data-report]').forEach(
       (button) =>
         (button.onclick = async () => {
