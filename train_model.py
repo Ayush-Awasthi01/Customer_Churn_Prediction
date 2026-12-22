@@ -42,6 +42,20 @@ def main():
                    base=float(truth.mean()), thresholds={})
     for t in range(1, 100):
         metrics["thresholds"][t] = confusion_matrix(truth, p >= t/100, labels=[0, 1]).ravel().tolist()
+    # Cumulative lift at fixed outreach capacities on the untouched holdout.
+    ranked = truth.to_numpy()[np.argsort(-p, kind="stable")]
+    metrics["outreach"] = []
+    for fraction in (.1, .2, .3, .5):
+        size = round(len(test) * fraction)
+        metrics["outreach"].append(dict(percent=round(100 * fraction), contacts=size,
+                                        found=int(ranked[:size].sum()), total=int(ranked.sum())))
+    # Observed rates per score band expose over- and under-estimation.
+    metrics["calibration"] = []
+    for band in range(5):
+        mask = np.minimum((p*5).astype(int), 4) == band
+        if mask.any():
+            metrics["calibration"].append(dict(low=20*band, count=int(mask.sum()),
+                                               predicted=float(p[mask].mean()), actual=float(truth[mask].mean())))
     g = frame.groupby(["Contract", "InternetService", "tenure_group", "PaymentMethod"])
     summary = g.agg(n=("Churn", "size"), lost=("Churn", "sum"), charges=("MonthlyCharges", "sum")).reset_index()
     save("model.json", model)

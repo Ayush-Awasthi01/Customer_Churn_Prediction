@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from app import app, EXAMPLE, MODEL, RATE, score
 from scoring import features
@@ -55,6 +56,29 @@ class TestApp(unittest.TestCase):
         self.assertEqual(sum(r["n"] for r in data["segments"]), 7032)
         self.assertEqual(sum(r["lost"] for r in data["segments"]), 1869)
         self.assertEqual(sum(data["metrics"]["thresholds"]["50"]), 1407)
+        m = data["metrics"]
+        self.assertEqual(sum(row["count"] for row in m["calibration"]), m["test"])
+        self.assertEqual(round(sum(row["actual"]*row["count"] for row in m["calibration"])), 374)
+        for row in m["outreach"]:
+            self.assertLessEqual(row["found"], min(row["contacts"], row["total"]))
+
+    def test_outage(self):
+        with patch("app.connect", side_effect=RuntimeError("test outage")) as connect:
+            self.assertEqual(self.client.get("/api/reports").json, {"reports": []})
+            connect.assert_not_called()
+            self.assertEqual(self.client.post("/api/reports", json={"customer": EXAMPLE}).status_code, 503)
+            self.assertEqual(self.post().status_code, 200)
+            self.assertEqual(self.client.get("/healthz").status_code, 200)
+
+    def test_csv_limits_and_cutoff(self):
+        header, first, second = self.client.get("/example.csv").text.splitlines()
+        csv = "\n".join([header] + [first, second]*1000)
+        result = self.client.post("/api/score", json={"csv": csv, "threshold": 70}).json
+        self.assertEqual(len(result["results"]), 2000)
+        self.assertEqual(result["summary"]["flagged"], 0)
+        self.assertEqual(result["results"][0]["row"], 2)
+        for t in (0, 100, 1.1, "30", True):
+            self.assertEqual(self.client.post("/api/score", json={"customer": EXAMPLE, "threshold": t}).status_code, 400)
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ import os
 import re
 import secrets
 import sqlite3
+import ssl
 import time
 from collections import OrderedDict
 from contextlib import closing
@@ -140,7 +141,9 @@ def calculate(body):
 def connect():
     if app.config["DATABASE_URL"]:
         import psycopg2
-        return psycopg2.connect(app.config["DATABASE_URL"], connect_timeout=8, sslmode="require")
+        # Verify the server identity against the system CA bundle.
+        return psycopg2.connect(app.config["DATABASE_URL"], connect_timeout=8,
+                                sslmode="verify-full", sslrootcert=ssl.get_default_verify_paths().cafile or "system")
     if os.getenv("RENDER"):
         raise RuntimeError("Persistent storage not configured")
     path = app.config["DB_PATH"]
@@ -153,6 +156,9 @@ def connect():
 def history(summary):
     token = request.cookies.get("churn_browser", "")
     if not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+        if not summary:
+            # A new browser cannot have any matching records. Leave Neon asleep.
+            return jsonify(reports=[])
         token = secrets.token_urlsafe(32)
     owner = hashlib.sha256(token.encode()).hexdigest()
     cols = "id,created_at,version,kind,customers,flagged,mean_risk,threshold"
