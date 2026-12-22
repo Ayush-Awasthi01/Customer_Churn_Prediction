@@ -1,0 +1,220 @@
+#authbar {
+  gap: 8px;
+}
+#authbar .login-btn {
+  background: transparent;
+  border: none;
+  color: var(--ink);
+}
+#authbar .primary {
+  padding: 9px 15px;
+  min-height: 36px;
+}
+.profile-link,
+.auth-brand,
+.auth-bottom {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-weight: 600;
+}
+.profile-link {
+  color: var(--ink);
+  margin-left: 10px;
+  padding: 3px 0;
+}
+.avatar {
+  background: #e1e8ff;
+  color: #2045c2;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+}
+#handle {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#access {
+  padding: 28px 30px;
+  width: min(430px, 94vw);
+  max-height: 94dvh;
+  box-shadow: 0 25px 90px #0d1c4844;
+}
+#access::backdrop {
+  background: #09163196;
+  backdrop-filter: blur(3px);
+}
+#access h2,
+.gate h2 {
+  margin-top: 20px;
+  letter-spacing: -0.7px;
+  font-size: 25px;
+  line-height: 1.2;
+}
+#access p,
+.gate p {
+  font-size: 14px;
+  margin: 8px 0 19px;
+}
+#access small {
+  margin-top: -9px;
+}
+.auth-brand {
+  font-size: 18px;
+  letter-spacing: -0.7px;
+}
+#cancel {
+  border: 0;
+  background: none;
+  font-size: 25px;
+  min-height: 24px;
+  color: var(--muted);
+  padding: 0 5px;
+}
+#credentials {
+  display: grid;
+  gap: 13px;
+}
+#credentials label:not(.control) > input {
+  font-size: 16px;
+  padding: 9px 11px;
+  line-height: 1.45;
+}
+#credentials .line,
+#credentials .link {
+  min-height: 26px;
+}
+#autherror:empty {
+  display: none;
+}
+#autherror .error {
+  margin: 0;
+}
+#access .primary {
+  width: 100%;
+  min-height: 44px;
+  font-size: 14px;
+}
+.auth-bottom {
+  justify-content: center;
+  font-weight: 400;
+  font-size: 13px;
+  margin-top: 16px;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+#recovery-key {
+  display: block;
+  border-radius: 8px;
+  padding: 14px;
+  background: #eff3ff;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+#savedkey {
+  margin-top: 16px;
+}
+.gate {
+  margin-top: 25px;
+  padding: 40px;
+  text-align: center;
+}
+.gate p {
+  max-width: 430px;
+  margin: 12px auto 22px;
+}
+.gate .actions {
+  justify-content: center;
+}
+.account-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+.account-grid .key {
+  margin-top: 15px;
+}
+#profile-name {
+  overflow-wrap: anywhere;
+}
+#revoke {
+  margin-top: 9px;
+}
+summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.danger,
+.remove-report {
+  color: #af2738;
+}
+.remove-report {
+  min-height: 26px;
+  padding: 6px 10px;
+}
+#accountBody .fields {
+  margin-top: 20px;
+}
+@media (max-width: 960px) {
+  #authbar .login-btn,
+  .profile-link {
+    color: white;
+  }
+  #authbar .login-btn {
+    padding: 7px 4px;
+  }
+  #authbar .login-btn:hover {
+    background: none;
+  }
+  #authbar .primary {
+    background: #fff;
+    color: #2449c7;
+  }
+}
+@media (max-width: 660px) {
+  .account-grid {
+    grid-template-columns: 1fr;
+  }
+  #guide {
+    font-size: 0;
+    gap: 0;
+  }
+  #authbar,
+  #authbar .profile-link,
+  header > .actions {
+    gap: 6px;
+  }
+  #authbar .primary {
+    padding: 8px;
+    min-height: 32px;
+  }
+  #handle {
+    max-width: 72px;
+  }
+  #authbar .profile-link {
+    margin: 0;
+  }
+  #authbar .profile-link > svg {
+    display: none;
+  }
+  header {
+    right: 10px;
+  }
+  #access {
+    padding: 22px;
+  }
+  .gate {
+    padding: 26px 16px;
+  }
+}
+@media (max-width: 365px) {
+  #guide {
+    display: none;
+  }
+  #handle {
+    max-width: 64px;
+  }
+}

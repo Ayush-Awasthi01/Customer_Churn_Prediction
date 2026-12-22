@@ -7,6 +7,7 @@ const pages = {
   batch: 'Batch analysis',
   reports: 'Saved reports',
   model: 'Model quality',
+  account: 'Account & security',
 };
 const paths = {
   overview: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
@@ -55,16 +56,33 @@ function exportRows(name, rows) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1500);
 }
-async function api(path, body) {
-  const res = await fetch(
-    '/api/' + path,
-    body
-      ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
-      : {},
-  );
-  const payload = await res.json();
-  if (!res.ok) throw Error(payload.error || 'Could not load results.');
-  return payload;
+
+async function api(path, body, method = body ? 'POST' : 'GET') {
+  const headers = { 'X-Churnwise': '1' };
+  const csrf = accountUI.token();
+  if (csrf) headers['X-CSRF-Token'] = csrf;
+  if (body) headers['Content-Type'] = 'application/json';
+  const res = await fetch('/api/' + path, {
+    method,
+    headers,
+    body: body ? JSON.stringify(body) : undefined,
+    credentials: 'same-origin',
+    cache: 'no-store',
+  });
+  if (!res.headers.get('content-type')?.includes('application/json'))
+    throw Error('Service is starting. Try again shortly.');
+  const result = await res.json();
+  if (!res.ok) {
+    if (
+      csrf &&
+      csrf === accountUI.token() &&
+      [401, 403].includes(res.status) &&
+      !['auth/login', 'auth/signup', 'auth/recover'].includes(path)
+    )
+      accountUI.expired();
+    throw Error(result.error || 'Could not load results.');
+  }
+  return result;
 }
 function failure(el, error) {
   el.innerHTML = '<p role="alert" class="error"></p>';
@@ -356,7 +374,7 @@ function prediction(batch) {
       ${scenarios.map(([k, v, p]) => `<div class="key">${k === 'Contract' ? v + ' contract' : 'Add ' + label(k)}<b>${pct(p)}</b></div>`).join('')}
       <p>Each scenario changes one field at the same price. These comparisons do not prove cause and effect.</p>`
       }
-      <hr><div class="actions"><button class="primary" id="save">Save summary</button>${download}</div><p id="message">Only summary statistics are saved.</p><div id="rank"></div>`;
+      <hr><div class="actions"><button class="primary" id="save">Save summary</button>${download}</div><p id="message">Only summary statistics are saved to your account.</p><div id="rank"></div>`;
       if (batch) buildQueue(results);
       else
         $('#export').onclick = () =>
@@ -378,6 +396,12 @@ function prediction(batch) {
       $('#save').onclick = async (e) => {
         const btn = e.currentTarget,
           msg = $('#message');
+        if (!accountUI.active()) {
+          accountUI.open('login', () => {
+            if (btn.isConnected) btn.click();
+          });
+          return;
+        }
         btn.disabled = true;
         msg.textContent = 'Saving…';
         try {
@@ -396,17 +420,22 @@ function prediction(batch) {
   };
 }
 async function reports() {
-  const id = generation;
+  if (!accountUI.active()) {
+    accountUI.gate();
+    return;
+  }
+  const id = ++generation;
   main.innerHTML =
-    title('Saved reports', 'Latest 50 saved summaries for this browser, plus restored copies.') +
+    title('Saved reports', 'Your saved summaries across devices and any backups opened in this tab.') +
     `<section class="panel grid"><div><div class="line"><h2>Report backup</h2><div class="actions">
     <button id="backup" disabled>Download backup</button><button id="restore" class="primary">Restore from file</button></div></div>
     <input id="file" type="file" accept=".json,application/json" hidden>
-    <p class="compact-note">Keep a JSON copy before clearing cookies or switching devices. Restored summaries stay in this browser and are never uploaded.</p>
+    <p class="compact-note">Back up the loaded reports to a private file. Restored copies stay in this tab until you log out or reload.</p>
     <div id="restoreStatus" role="status"></div></div></section>
     <div id="cloud" role="status"></div><section class="panel grid" id="history">Loading summaries…</section>`;
   const el = $('#history');
-  let online = [];
+  let online = [],
+    more = false;
   function draw() {
     if (id !== generation) return;
     const copies = reportBackup.read();
@@ -432,9 +461,52 @@ async function reports() {
       r.threshold + '%',
       r.version,
     ]);
+    const visible = rows.map((r, i) => [
+      ...r,
+      remote.has(records[i].id)
+        ? `<button class="remove-report" data-report="${records[i].id}">Delete</button>`
+        : '—',
+    ]);
     el.innerHTML = rows.length
-      ? '<div class="line"><h2>Report history</h2>' + download + '</div>' + table(heads, rows)
+      ? '<div class="line"><h2>Report history</h2>' + download + '</div>' + table([...heads, ''], visible)
       : '<h2>No reports to display</h2><p>Run a prediction and choose Save summary to keep it here.</p><a href="#predict">Predict churn →</a>';
+    el.querySelectorAll('[data-report]').forEach(
+      (button) =>
+        (button.onclick = async () => {
+          if (!confirm('Delete this saved report from your account?')) return;
+          button.disabled = true;
+          try {
+            await api('reports/' + button.dataset.report, {}, 'DELETE');
+            if (id !== generation) return;
+            online = online.filter((r) => r.id !== button.dataset.report);
+            reportBackup.forget(button.dataset.report);
+            draw();
+          } catch (err) {
+            if (id === generation) {
+              failure($('#cloud'), err);
+              button.disabled = false;
+            }
+          }
+        }),
+    );
+    if (more) {
+      el.insertAdjacentHTML('beforeend', '<button id="older">Load 50 more</button>');
+      $('#older').onclick = async (e) => {
+        const b = e.currentTarget;
+        b.disabled = true;
+        try {
+          const result = await api('reports?offset=' + online.length);
+          online = online.concat(result.reports);
+          more = result.more;
+          draw();
+        } catch (err) {
+          if (id === generation) {
+            failure($('#cloud'), err);
+            b.disabled = false;
+          }
+        }
+      };
+    }
     if (rows.length) $('#export').onclick = () => exportRows('reports', [heads, ...rows]);
     $('#backup').disabled = !records.length;
     $('#backup').textContent = records.length > 1000 ? 'Back up latest 1,000' : 'Download backup';
@@ -442,12 +514,12 @@ async function reports() {
     if (copies.length) {
       el.insertAdjacentHTML(
         'beforeend',
-        '<div><button id="clear" class="link">Remove restored copies from this device</button></div>',
+        '<div><button id="clear" class="link">Remove restored copies from this tab</button></div>',
       );
       $('#clear').onclick = () => {
         if (
           confirm(
-            'Remove only restored copies from this device? Saved reports on the server will stay available.',
+            'Remove only restored copies from this tab? Saved reports on the server will stay available.',
           )
         ) {
           reportBackup.clear();
@@ -474,7 +546,9 @@ async function reports() {
     }
   };
   try {
-    online = (await api('reports')).reports;
+    const payload = await api('reports');
+    online = payload.reports;
+    more = payload.more;
   } catch (err) {
     if (id === generation)
       failure(
@@ -490,6 +564,7 @@ function render() {
   const page = Object.hasOwn(pages, location.hash.slice(1)) ? location.hash.slice(1) : 'overview';
   $('#current').textContent = pages[page];
   $('nav').innerHTML = Object.entries(pages)
+    .filter(([key]) => key !== 'account')
     .map(
       ([key, name]) =>
         (key === 'overview'
@@ -500,14 +575,21 @@ function render() {
         `<a href="#${key}" aria-label="${name}" ${key === page ? 'aria-current="page"' : ''}>${icon(key)}<span class="long-label">${name}</span><span class="short-label">${{ overview: 'Overview', predict: 'Predict', batch: 'Batch', reports: 'Reports', model: 'Model' }[key]}</span></a>`,
     )
     .join('');
-  ({ overview, predict: () => prediction(false), batch: () => prediction(true), model, reports })[page]();
+  ({
+    overview,
+    predict: () => prediction(false),
+    batch: () => prediction(true),
+    model,
+    reports,
+    account: accountUI.security,
+  })[page]();
   window.scrollTo(0, 0);
 }
 $('#guide').innerHTML = icon('info') + 'Dataset guide';
 $('#guide').onclick = () => $('dialog').showModal();
 $('#close').onclick = () => $('dialog').close();
-api('overview')
-  .then((d) => {
+Promise.all([api('overview'), accountUI.check()])
+  .then(([d]) => {
     data = d;
     window.onhashchange = render;
     render();

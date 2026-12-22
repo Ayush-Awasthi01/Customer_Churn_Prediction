@@ -1,19 +1,10 @@
 """Lightweight inference API. No model training or deserialization of Python objects."""
 import csv
-import hashlib
 import io
 import json
 import os
-import re
-import secrets
-import sqlite3
-import ssl
-import time
-from collections import OrderedDict
-from contextlib import closing
-from datetime import datetime, timezone
-from threading import Lock
-
+from accounts import accounts
+from operations import ops
 from flask import Flask, jsonify, render_template, request
 from werkzeug.exceptions import HTTPException
 from scoring import ROOT, FIELDS, OPTIONS, NUMBERS, EXAMPLE, BANDS, load_model, validate, score
@@ -23,35 +14,9 @@ app.config.update(MAX_CONTENT_LENGTH=2_000_000, DATABASE_URL=os.getenv("DATABASE
                   DB_PATH=ROOT / "instance" / "local.sqlite")
 MODEL = load_model()
 ANALYTICS = json.loads((ROOT / "analytics.json").read_text())
-RATE = OrderedDict()
-LOCK = Lock()
-
-
-@app.before_request
-def limit():
-    if request.path not in ("/api/score", "/api/reports"):
-        return
-    ip = request.remote_addr or "local"
-    if os.getenv("RENDER"):
-        ip = request.access_route[-1] if request.access_route else ip
-    minute = int(time.monotonic() // 60)
-    with LOCK:
-        key = (ip, minute)
-        RATE[key] = RATE.get(key, 0) + (5 if request.path == "/api/reports" else 1)
-        if len(RATE) > 4096:
-            RATE.popitem(last=False)
-        if RATE[key] > 120:
-            return jsonify(error="Too many requests. Try again in a minute."), 429
-
-
-@app.after_request
-def headers(response):
-    response.headers.update({
-        "Cache-Control": "no-store",
-        "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'",
-        "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
-        "Permissions-Policy": "camera=(), microphone=(), geolocation=()"})
-    return response
+app.config.update(HOSTED=bool(os.getenv("RENDER")), MODEL_VERSION=MODEL["version"])
+if os.getenv("RENDER_EXTERNAL_HOSTNAME"):
+    app.config["SITE_ORIGIN"] = "https://" + os.environ["RENDER_EXTERNAL_HOSTNAME"]
 
 
 @app.errorhandler(HTTPException)
@@ -62,12 +27,6 @@ def http_error(error):
 @app.get("/")
 def home():
     return render_template("home.html")
-
-
-@app.get("/healthz")
-def health():
-    return jsonify(status="ok", version=MODEL["version"], storage="postgres" if app.config["DATABASE_URL"] else
-                   ("unconfigured" if os.getenv("RENDER") else "local"))
 
 
 @app.get("/api/overview")
@@ -138,62 +97,17 @@ def calculate(body):
     return output
 
 
-def connect():
-    if app.config["DATABASE_URL"]:
-        import psycopg2
-        # Verify the server identity against the system CA bundle.
-        return psycopg2.connect(app.config["DATABASE_URL"], connect_timeout=8,
-                                sslmode="verify-full", sslrootcert=ssl.get_default_verify_paths().cafile or "system")
-    if os.getenv("RENDER"):
-        raise RuntimeError("Persistent storage not configured")
-    path = app.config["DB_PATH"]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(path)
-    db.executescript((ROOT / "schema.sql").read_text())
-    return db
-
-
-def history(summary):
-    token = request.cookies.get("churn_browser", "")
-    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
-        if not summary:
-            # A new browser cannot have any matching records. Leave Neon asleep.
-            return jsonify(reports=[])
-        token = secrets.token_urlsafe(32)
-    owner = hashlib.sha256(token.encode()).hexdigest()
-    cols = "id,created_at,version,kind,customers,flagged,mean_risk,threshold"
-    with closing(connect()) as db, db, closing(db.cursor()) as cur:
-        def run(sql, values):
-            cur.execute(sql.replace("?", "%s") if app.config["DATABASE_URL"] else sql, values)
-        if summary:
-            fields = [summary[k] for k in cols.split(",")[3:]]
-            run(f"INSERT INTO reports (owner_hash,{cols}) VALUES (?,?,?,?,?,?,?,?,?)",
-                [owner, secrets.token_hex(16), datetime.now(timezone.utc).isoformat(), MODEL["version"], *fields])
-        run(f"SELECT {cols} FROM reports WHERE owner_hash=? ORDER BY created_at DESC LIMIT 50", [owner])
-        reports = [dict(zip(cols.split(","), row)) for row in cur.fetchall()]
-    response = jsonify(reports=reports)
-    response.set_cookie("churn_browser", token, max_age=31536000, httponly=True,
-                        secure=bool(os.getenv("RENDER")) or request.is_secure, samesite="Strict")
-    return response
-
-
-@app.route("/api/reports", methods=["GET", "POST"])
 @app.post("/api/score")
-def api():
-    summary = None
-    if request.method == "POST":
-        try:
-            output = calculate(request.get_json())
-        except (ValueError, csv.Error) as exc:
-            return jsonify(error=str(exc)), 400
-        if request.path == "/api/score":
-            return jsonify(output)
-        summary = output["summary"]
+def score_api():
     try:
-        return history(summary)
-    except Exception as exc:
-        app.logger.warning("Storage unavailable (%s)", type(exc).__name__)
-        return jsonify(error="Report storage unavailable. Retry later or download your results."), 503
+        return jsonify(calculate(request.get_json()))
+    except (ValueError, csv.Error) as exc:
+        return jsonify(error=str(exc)), 400
+
+
+app.config["CALCULATE"] = calculate
+app.register_blueprint(ops)
+app.register_blueprint(accounts)
 
 
 if __name__ == "__main__":

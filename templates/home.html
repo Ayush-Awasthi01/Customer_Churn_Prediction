@@ -6,7 +6,9 @@
   <title>Churnwise · Customer churn prediction</title>
   <link rel="icon" href="/static/icon.svg">
   <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/accounts.css">
   <script src="/static/reports.js" defer></script>
+  <script src="/static/accounts.js" defer></script>
   <script src="/static/app.js" defer></script>
 </head>
 <body>
@@ -20,13 +22,14 @@
   </aside>
   <div class="workspace">
     <header><div class="crumb">Workspace <span> / </span><strong id="current"></strong></div>
-    <button id="guide">Dataset guide</button></header>
+    <div class="actions"><button id="guide" aria-label="Dataset guide">Dataset guide</button><div class="actions" id="authbar"></div></div></header>
     <main id="main"><p role="status">Preparing analysis…</p></main>
   </div>
   <dialog><button id="close" class="right">Close</button><h2>Dataset guide</h2>
     <p>Overview explores 7,032 historical telco records. Churn rate is the share marked as having left. Monthly charges are in US dollars. Tenure is grouped into 12-month bands. There are no calendar dates in this sample.</p>
     <p>Predict churn estimates the chance that a customer resembles those who left. This is a classification score without a fixed forecast horizon. Check model performance before deciding whom to contact.</p>
-    <p>Use de-identified data only. Saving keeps summary statistics and a browser cookie. Download a JSON backup from Saved reports before switching devices. Restored copies stay in your browser.</p>
+    <p>Use de-identified data only. Sign in to save summary statistics across devices. Input profiles and CSV rows are processed in memory. Backups contain summaries. Keep downloaded files private.</p>
   </dialog>
+  <dialog id="access" aria-labelledby="access-title"></dialog>
 </body>
 </html>

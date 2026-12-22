@@ -31,14 +31,15 @@ const reportBackup = (() => {
     });
   }
 
+  let active = [];
   function read() {
-    let raw;
-    try {
-      raw = localStorage.getItem(key);
-    } catch {
-      return [];
-    }
-    return raw ? validate(JSON.parse(raw)) : [];
+    return active;
+  }
+  function clear() {
+    active = [];
+  }
+  function forget(id) {
+    active = active.filter((r) => r.id !== id);
   }
   function combine(...lists) {
     const unique = new Map(lists.flat().map((r) => [r.id, r]));
@@ -58,14 +59,16 @@ const reportBackup = (() => {
   }
   async function restore(file) {
     if (!file || file.size > 500000) throw Error('Choose a backup file smaller than 500 KB.');
+    const csrf = accountUI.token();
     const restored = validate(JSON.parse(await file.text()));
+    if (!csrf || csrf !== accountUI.token()) throw Error('Sign in again.');
     const merged = combine(read(), restored);
     if (merged.length > 1000)
       throw Error(
         'The local archive can hold 1,000 summaries. Download it before clearing local copies.',
       );
-    localStorage.setItem(key, encode(merged));
+    active = merged;
     return restored.length;
   }
-  return { read, combine, restore, downloadFile, clear: () => localStorage.removeItem(key) };
+  return { read, combine, restore, downloadFile, clear, forget };
 })();
